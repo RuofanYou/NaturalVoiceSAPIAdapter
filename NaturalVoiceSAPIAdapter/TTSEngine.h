@@ -9,6 +9,7 @@
 #include "Logger.h"
 #include "SapiException.h"
 #include "Mp3Decoder.h"
+#include "AudioLimiter.h"
 
 #include "NaturalVoiceSAPIAdapter_i.h"
 
@@ -114,6 +115,12 @@ private:
 private:
 	ISpTTSEngineSite* m_pOutputSite = nullptr;
 	std::recursive_mutex m_outputSiteMutex;
+	AudioLimiter m_audioLimiter;
+	std::vector<std::int16_t> m_audioOutput;
+	std::atomic<HRESULT> m_audioWriteResult{ S_OK };
+	std::uint64_t m_audioTraceId = 0;
+	std::uint64_t m_audioWrittenSamples = 0;
+	USHORT m_outputVolume = 100;
 
 private: // Member variables
 
@@ -153,6 +160,7 @@ private: // Member variables
 
 private:
 	int OnAudioData(uint8_t* data, uint32_t len);
+	HRESULT WriteEnhancedAudio(const uint8_t* data, uint32_t len, bool finish = false) noexcept;
 	void OnBookmark(uint64_t offsetTicks, const std::wstring& bookmark);
 	void OnBoundary(uint64_t audioOffsetTicks, uint32_t textOffset, uint32_t textLength, SPEVENTENUM boundaryType);
 	void OnViseme(uint64_t offsetTicks, uint32_t visemeId);

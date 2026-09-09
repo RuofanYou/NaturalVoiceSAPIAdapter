@@ -1,19 +1,24 @@
-; STT 自然语音 v7 - 单文件安装器（NaturalVoiceSAPIAdapter + Microsoft Xiaoxiao 嵌入式神经语音）
+﻿; STT 自然语音 - 单文件安装器（NaturalVoiceSAPIAdapter + Microsoft Xiaoxiao 嵌入式神经语音）
 ; 编码: UTF-8 with BOM (Inno Setup 6 要求中文 .iss 必须带 BOM 或用 ANSI)
+
+#define STTVersion "0.8.0"
+#ifndef ChineseMessagesFile
+  #define ChineseMessagesFile "compiler:Languages\ChineseSimplified.isl"
+#endif
 
 [Setup]
 AppId={{8F3A1C2D-9B5E-4F6A-8D2E-3C7B5A9E6F4B}
 AppName=STT 自然语音 (NaturalVoice)
-AppVersion=0.7.0
+AppVersion={#STTVersion}
 AppPublisher=STT Voice Pack Team
 AppPublisherURL=https://github.com/RuofanYou/NaturalVoiceSAPIAdapter
 
 DefaultDirName=C:\STT-NaturalVoice-VoicePack
-DisableDirPage=no
+DisableDirPage=yes
 UsePreviousAppDir=no
 DefaultGroupName=STT 自然语音
 DisableProgramGroupPage=yes
-UninstallDisplayName=STT 自然语音 v7
+UninstallDisplayName=STT 自然语音 {#STTVersion}
 UninstallDisplayIcon={app}\NaturalVoiceSAPIAdapter\x64\NaturalVoiceSAPIAdapter.dll
 
 PrivilegesRequired=admin
@@ -24,13 +29,13 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 
 OutputDir=output
-OutputBaseFilename=STT-NaturalVoice-Setup-v7
+OutputBaseFilename=STT-NaturalVoice-Setup-{#STTVersion}
 
 WizardStyle=modern
 ShowLanguageDialog=no
 
 [Languages]
-Name: "chs"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chs"; MessagesFile: "{#ChineseMessagesFile}"
 
 [Files]
 ; 修改版 NaturalVoiceSAPIAdapter（CI 编译产物 + 运行时 DLL）
@@ -38,10 +43,6 @@ Source: "payload\NaturalVoiceSAPIAdapter\x64\*"; DestDir: "{app}\NaturalVoiceSAP
 Source: "payload\NaturalVoiceSAPIAdapter\x86\*"; DestDir: "{app}\NaturalVoiceSAPIAdapter\x86"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; 微软 Xiaoxiao 嵌入式神经语音模型（解压自 MSIX）
 Source: "payload\TTS_VOICE\*"; DestDir: "{app}\TTS_VOICE"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-[Run]
-Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\NaturalVoiceSAPIAdapter\x64\NaturalVoiceSAPIAdapter.dll"""; Flags: runascurrentuser waituntilterminated; StatusMsg: "正在注册 64 位 SAPI5 引擎..."
-Filename: "{sys}\..\SysWOW64\regsvr32.exe"; Parameters: "/s ""{app}\NaturalVoiceSAPIAdapter\x86\NaturalVoiceSAPIAdapter.dll"""; Flags: runascurrentuser waituntilterminated; StatusMsg: "正在注册 32 位 SAPI5 引擎..."
 
 [UninstallRun]
 Filename: "{sys}\..\SysWOW64\regsvr32.exe"; Parameters: "/u /s ""{app}\NaturalVoiceSAPIAdapter\x86\NaturalVoiceSAPIAdapter.dll"""; Flags: runascurrentuser waituntilterminated; RunOnceId: "UnregX86"
@@ -214,35 +215,34 @@ begin
   DelTree('C:\STT-NaturalVoice-VoicePack', True, True, True);
 end;
 
-// ---- 启动菜单 ----
-function InitializeSetup(): Boolean;
+// 点击安装后才执行既有升级清理；卸载使用 Windows 已安装应用中的入口。
+procedure RegisterVoice(const RegsvrPath, DllPath: string);
 var
-  Mode: Integer;
+  Code: Integer;
 begin
-  Result := True;
-  Mode := MsgBox(
-    'STT 自然语音 v7 - 请选择操作：' + #13#10 + #13#10 +
-    '  [是]   安装新版（自动卸载所有历史版本，全新清理）' + #13#10 +
-    '  [否]   仅卸载所有历史版本，不安装新版' + #13#10 +
-    '  [取消] 退出',
-    mbConfirmation, MB_YESNOCANCEL);
-
-  if Mode = IDCANCEL then
+  Log('voice_registration stage=begin dll=' + DllPath);
+  if not Exec(RegsvrPath, '/s "' + DllPath + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
-    Result := False;
-    Exit;
+    Log('voice_registration stage=failed reason=launch_failed code=' + IntToStr(Code));
+    RaiseException('语音安装失败：无法启动系统语音注册。请重试安装。');
   end;
-
-  // 不论 YES 还是 NO，先清理历史污染
-  CleanupAllHistoricalVersions();
-
-  if Mode = IDNO then
+  if Code <> 0 then
   begin
-    MsgBox('已清理所有历史版本（自研 sherpa-onnx 残留 + NaturalVoiceSAPIAdapter 旧装）。'#13#10'未安装新版。', mbInformation, MB_OK);
-    Result := False;
-    Exit;
+    Log('voice_registration stage=failed reason=register_failed code=' + IntToStr(Code));
+    RaiseException('语音安装失败，错误代码：' + IntToStr(Code) + '。请关闭使用语音的程序后重试。');
   end;
+  Log('voice_registration stage=end result=success');
+end;
 
-  // 走 Inno Setup 标准安装流程
-  Result := True;
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    CleanupAllHistoricalVersions();
+  if CurStep = ssPostInstall then
+  begin
+    RegisterVoice(ExpandConstant('{sys}\regsvr32.exe'),
+      ExpandConstant('{app}\NaturalVoiceSAPIAdapter\x64\NaturalVoiceSAPIAdapter.dll'));
+    RegisterVoice(ExpandConstant('{sys}\..\SysWOW64\regsvr32.exe'),
+      ExpandConstant('{app}\NaturalVoiceSAPIAdapter\x86\NaturalVoiceSAPIAdapter.dll'));
+  end;
 end;

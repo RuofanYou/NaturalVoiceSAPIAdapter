@@ -109,11 +109,38 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
         else
             SetupRestAPIEvents(eventInterests);
 
-        // Clear m_pOutputSite automatically when Speak is completed
-        ScopeGuard siteDeleter([this]()
+        static std::atomic<std::uint64_t> nextAudioTraceId{ 0 };
+        m_audioTraceId = ++nextAudioTraceId;
+        m_outputVolume = 100;
+        if (FAILED(pOutputSite->GetVolume(&m_outputVolume)))
+        {
+            m_outputVolume = 100;
+            LogWarn("响度增强 pid={} trace={} stage=volume_fallback reason=get_volume_failed", GetCurrentProcessId(), m_audioTraceId);
+        }
+        m_outputVolume = (std::min)(m_outputVolume, USHORT(100));
+        m_audioLimiter.Reset(m_outputVolume);
+        m_audioWrittenSamples = 0;
+        m_audioWriteResult = S_OK;
+        const char* audioOutcome = "exception";
+        std::size_t textLength = 0;
+        for (auto frag = pTextFragList; frag; frag = frag->pNext)
+            textLength += frag->ulTextLen;
+        LogInfo("响度增强 pid={} trace={} stage=begin text_length={} volume={} boost={} ceiling_db={} lookahead_ms={} release_ms={}",
+            GetCurrentProcessId(), m_audioTraceId, textLength, m_outputVolume, AudioLimiter::Boost,
+            AudioLimiter::CeilingDb, AudioLimiter::LookaheadMs, AudioLimiter::ReleaseMs);
+
+        // 输出锁保护回调与清理；取消时保留统计、丢弃前视缓冲。
+        ScopeGuard siteDeleter([this, &audioOutcome]()
             {
                 std::lock_guard lock(m_outputSiteMutex);
                 m_pOutputSite = nullptr;
+                const auto& stats = m_audioLimiter.Stats();
+                LogInfo("响度增强 pid={} trace={} stage=end result={} hr={} input_samples={} output_samples={} written_samples={} input_peak={} output_peak={} max_reduction_db={} discarded_samples={}",
+                    GetCurrentProcessId(), m_audioTraceId, audioOutcome, m_audioWriteResult.load(),
+                    stats.inputSamples, stats.outputSamples, m_audioWrittenSamples, stats.inputPeak, stats.outputPeak,
+                    -20.0 * std::log10(stats.minimumGain), m_audioLimiter.PendingSamples());
+                m_audioLimiter.Discard();
+                m_audioOutput.clear();
             });
         m_pOutputSite = pOutputSite;
 
@@ -122,6 +149,7 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
             LogDebug("Speak: Built SSML with no speech: {}", m_ssml);
             // Simulate the bookmark events ourselves without doing actual speech synthesis
             FinishSimulatingBookmarkEvents(m_compensatedSilentBytes);
+            audioOutcome = "empty_text";
             return S_OK;
         }
 
@@ -146,6 +174,7 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
         }
 
         while (!(pOutputSite->GetActions() & SPVES_ABORT)
+            && SUCCEEDED(m_audioWriteResult.load())
             && future.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout)
         {
             if (pOutputSite->GetActions() & SPVES_SKIP)
@@ -157,8 +186,9 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
             Sleep(10);
         }
 
-        if (pOutputSite->GetActions() & SPVES_ABORT) // requested stop
+        if ((pOutputSite->GetActions() & SPVES_ABORT) || FAILED(m_audioWriteResult.load()))
         {
+            audioOutcome = FAILED(m_audioWriteResult.load()) ? "write_error" : "cancelled";
             LogDebug("Speak: Requested stop");
             if (m_synthesizer)
             {
@@ -185,6 +215,19 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
         else
         {
             future.get(); // wait for the future and get its stored exception thrown
+            {
+                std::lock_guard lock(m_outputSiteMutex);
+                const HRESULT hr = WriteEnhancedAudio(nullptr, 0, true);
+                if (hr == S_FALSE)
+                {
+                    audioOutcome = "cancelled";
+                    m_lastSpeakCompletedTicks = 0;
+                    return S_OK;
+                }
+                if (FAILED(hr))
+                    audioOutcome = "write_error";
+                CheckSapiHr(hr);
+            }
             if (m_isEdgeVoice)
             {
                 // finish all remaining bookmark events at the end
@@ -193,9 +236,10 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
             }
 
             m_lastSpeakCompletedTicks = _GetTickCount();
+            audioOutcome = "completed";
         }
 
-        return S_OK;
+        return m_audioWriteResult.load();
     }
     catch (const std::bad_alloc&)
     {
@@ -204,11 +248,11 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
     }
     catch (const std::system_error& ex)
     {
-        return OnException(ex, "Speak: {}");
+        return OnException(ex, "Speak: pid={} trace={} reason=exception {}", GetCurrentProcessId(), m_audioTraceId);
     }
     catch (const std::exception& ex)
     {
-        return OnException(ex, "Speak: {}");
+        return OnException(ex, "Speak: pid={} trace={} reason=exception {}", GetCurrentProcessId(), m_audioTraceId);
     }
     catch (...) // C++ exceptions should not cross COM boundary
     {
@@ -466,7 +510,8 @@ int CTTSEngine::OnAudioData(uint8_t* data, uint32_t len)
         return len; // ignore the data
     }
 
-    ULONG written = 0;
+    if (FAILED(m_audioWriteResult.load()) || (m_pOutputSite->GetActions() & SPVES_ABORT))
+        return 0;
 
     if (m_onlineDelayOptimization)
     {
@@ -489,7 +534,8 @@ int CTTSEngine::OnAudioData(uint8_t* data, uint32_t len)
                     LogDebug("Speak: Compensate for the previous trailing {}ms silence", silenceMs - passedMs);
                     // Write the compensated silence
                     auto mem = std::make_unique<BYTE[]>(m_compensatedSilentBytes);  // zeroed mem
-                    m_pOutputSite->Write(mem.get(), m_compensatedSilentBytes, &written);
+                    if (WriteEnhancedAudio(mem.get(), m_compensatedSilentBytes) != S_OK)
+                        return 0;
                 }
             }
             m_lastSilentBytes = 0;
@@ -515,23 +561,60 @@ int CTTSEngine::OnAudioData(uint8_t* data, uint32_t len)
             if (m_lastSilentBytes != 0)
             {
                 auto mem = std::make_unique<BYTE[]>(m_lastSilentBytes);  // zeroed mem
-                m_pOutputSite->Write(mem.get(), m_lastSilentBytes, &written);
+                if (WriteEnhancedAudio(mem.get(), m_lastSilentBytes) != S_OK)
+                    return 0;
             }
             m_lastSilentBytes = silentBytes;
         }
     }
 
-    HRESULT hr = m_pOutputSite->Write(data, len - m_lastSilentBytes, &written);
-    // Assumes that the data can be either entirely written or not written at all
-    // because some implementations do not set the written bytes correctly
-    if (SUCCEEDED(hr))
-        return len;
-    else
+    return WriteEnhancedAudio(data, len - m_lastSilentBytes) == S_OK ? int(len) : 0;
+}
+
+HRESULT CTTSEngine::WriteEnhancedAudio(const uint8_t* data, uint32_t len, bool finish) noexcept
+{
+    if (FAILED(m_audioWriteResult.load()))
+        return m_audioWriteResult.load();
+    if (!m_pOutputSite || (m_pOutputSite->GetActions() & SPVES_ABORT))
+        return S_FALSE;
+
+    HRESULT hr = S_OK;
+    const char* reason = "sapi_write";
+    try
     {
-        if (logger.should_log(spdlog::level::debug))
-            LogDebug("Speak: Could not write {} bytes of audio data, {}", len, std::system_error(hr, sapi_category()));
-        return 0;
+        if (finish)
+            m_audioLimiter.Finish(m_audioOutput);
+        else
+            m_audioLimiter.Process(data, len, m_audioOutput);
+
+        if (m_pOutputSite->GetActions() & SPVES_ABORT)
+            return S_FALSE;
+        if (!m_audioOutput.empty())
+        {
+            ULONG written = 0;
+            // 沿用引擎既有合同：SAPI 成功即接收整块，部分实现不填写 written。
+            hr = m_pOutputSite->Write(m_audioOutput.data(), ULONG(m_audioOutput.size() * sizeof(std::int16_t)), &written);
+            if (SUCCEEDED(hr))
+                m_audioWrittenSamples += m_audioOutput.size();
+        }
     }
+    catch (const std::bad_alloc&)
+    {
+        hr = E_OUTOFMEMORY;
+        reason = "out_of_memory";
+    }
+    catch (const std::exception&)
+    {
+        hr = E_INVALIDARG;
+        reason = "invalid_pcm";
+    }
+    if (FAILED(hr))
+    {
+        m_audioWriteResult = hr;
+        LogErr("响度增强 pid={} trace={} stage=failed reason={} hr={} bytes={} finish={}",
+            GetCurrentProcessId(), m_audioTraceId, reason, hr, len, finish);
+    }
+    return hr;
 }
 void CTTSEngine::OnBookmark(uint64_t offsetTicks, const std::wstring& bookmark)
 {
@@ -806,9 +889,8 @@ bool CTTSEngine::BuildSSML(const SPVTEXTFRAG* pTextFragList)
     m_ssml.append(m_localeName);
     m_ssml.append(L"'>");
 
-    USHORT mainVolume;
-    if (FAILED(m_pOutputSite->GetVolume(&mainVolume)))
-        mainVolume = 100;
+    // 全局音量在 PCM 增强之后执行；片段自身的 XML 音量仍交给合成器。
+    constexpr USHORT mainVolume = 100;
     long mainRate;
     if (FAILED(m_pOutputSite->GetRate(&mainRate)))
         mainRate = 0;

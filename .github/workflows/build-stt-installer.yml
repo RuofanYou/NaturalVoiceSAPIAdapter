@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   BUILD_CONFIGURATION: Release
@@ -28,6 +28,16 @@ jobs:
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
+
+      - name: Test audio limiter (MSVC x64)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "STT_VS=%%i"
+          call "%STT_VS%\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /EHsc /O2 /W4 /WX /utf-8 /I NaturalVoiceSAPIAdapter tests\audio_limiter_test.cpp /Fe:audio_limiter_test.exe
+          if errorlevel 1 exit /b 1
+          audio_limiter_test.exe
+          if errorlevel 1 exit /b 1
 
       # ---- 编译依赖：AzureSpeechSDKShim (x86 + x64) ----
       - name: Build AzureSpeechSDKShim x64
@@ -66,8 +76,9 @@ jobs:
           $dlls = & $dumpbinpath /dependents NaturalVoiceSAPIAdapter.dll Microsoft.CognitiveServices.*.dll `
             | ? { $_ -like "    *.dll" } | % { $_.Trim() } | Select-Object -Unique
           $dlls += "NaturalVoiceSAPIAdapter.dll", "Microsoft.CognitiveServices.*.dll"
-          Remove-Item * -Include *.dll -Exclude $dlls -ErrorAction SilentlyContinue
-          Remove-Item Microsoft.CognitiveServices.Speech.extension.codec.dll -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path ..\excluded-x64 | Out-Null
+          Get-ChildItem *.dll | Where-Object { $name = $_.Name; -not ($dlls | Where-Object { $name -like $_ }) } | Move-Item -Destination ..\excluded-x64 -Force
+          if (Test-Path Microsoft.CognitiveServices.Speech.extension.codec.dll) { Move-Item Microsoft.CognitiveServices.Speech.extension.codec.dll ..\excluded-x64\ -Force }
           Copy-Item -Path "$env:SystemRoot\System32\ucrtbase.dll" -Destination . -Force
           Get-ChildItem . | Format-Table -AutoSize
           exit 0
@@ -82,8 +93,9 @@ jobs:
           $dlls = & $dumpbinpath /dependents NaturalVoiceSAPIAdapter.dll Microsoft.CognitiveServices.*.dll `
             | ? { $_ -like "    *.dll" } | % { $_.Trim() } | Select-Object -Unique
           $dlls += "NaturalVoiceSAPIAdapter.dll", "Microsoft.CognitiveServices.*.dll"
-          Remove-Item * -Include *.dll -Exclude $dlls -ErrorAction SilentlyContinue
-          Remove-Item Microsoft.CognitiveServices.Speech.extension.codec.dll -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path ..\excluded-x86 | Out-Null
+          Get-ChildItem *.dll | Where-Object { $name = $_.Name; -not ($dlls | Where-Object { $name -like $_ }) } | Move-Item -Destination ..\excluded-x86 -Force
+          if (Test-Path Microsoft.CognitiveServices.Speech.extension.codec.dll) { Move-Item Microsoft.CognitiveServices.Speech.extension.codec.dll ..\excluded-x86\ -Force }
           Copy-Item -Path "$env:SystemRoot\SysWOW64\ucrtbase.dll" -Destination . -Force
           Get-ChildItem . | Format-Table -AutoSize
           exit 0
@@ -133,12 +145,6 @@ jobs:
           # MSIX 是 zip 格式，Expand-Archive 需要 .zip 后缀
           Copy-Item xiaoxiao.msix xiaoxiao.zip -Force
           Expand-Archive -Path xiaoxiao.zip -DestinationPath $voiceDir -Force
-          # 删 AppX 元数据子目录，对 voice 引擎无用，缩体积
-          Remove-Item "$voiceDir\AppxMetadata" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "$voiceDir\AppxBlockMap.xml" -Force -ErrorAction SilentlyContinue
-          Remove-Item "$voiceDir\AppxSignature.p7x" -Force -ErrorAction SilentlyContinue
-          Remove-Item "$voiceDir\[Content_Types].xml" -Force -ErrorAction SilentlyContinue
-          Remove-Item "$voiceDir\AppxManifest.xml" -Force -ErrorAction SilentlyContinue
           # 验证 Tokens.xml 存在（NaturalVoiceSAPIAdapter 用它判定 voice 文件夹）
           $tokens = Get-ChildItem -Path $voiceDir -Recurse -Filter "Tokens.xml" -ErrorAction SilentlyContinue
           if (-not $tokens) { throw "MSIX 解压后未找到 Tokens.xml，目录结构异常" }
@@ -196,7 +202,7 @@ jobs:
       - name: Upload Setup artifact
         uses: actions/upload-artifact@v4
         with:
-          name: STT-NaturalVoice-Setup-v7
-          path: stt_installer/output/STT-NaturalVoice-Setup-v7.exe
+          name: STT-NaturalVoice-Setup-0.8.0
+          path: stt_installer/output/STT-NaturalVoice-Setup-0.8.0.exe
           retention-days: 30
           if-no-files-found: error
