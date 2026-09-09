@@ -17,7 +17,7 @@ env:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
 
     steps:
@@ -25,6 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
@@ -198,6 +199,68 @@ jobs:
           & $iscc stt_installer\stt_natural.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit $LASTEXITCODE" }
           Get-ChildItem stt_installer\output | Format-Table -AutoSize
+
+      - name: Build original v7 engine for comparison
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess, shutil
+          baseline = Path("baseline-out/x64").resolve()
+          baseline.mkdir(parents=True)
+          for dll in Path("stt_installer/payload/NaturalVoiceSAPIAdapter/x64").glob("*.dll"):
+              shutil.copy2(dll, baseline / dll.name)
+          files = [Path("NaturalVoiceSAPIAdapter") / name for name in ("TTSEngine.cpp", "TTSEngine.h")]
+          enhanced = {path: path.read_bytes() for path in files}
+          try:
+              for path in files:
+                  path.write_bytes(subprocess.check_output(["git", "show", "2b668a782d9b50370f2dedcead21d14e06a65378:" + path.as_posix()]))
+              subprocess.run(["msbuild", "/m", "/p:Configuration=Release", "/p:Platform=x64",
+                              "/p:OutDir=" + str(baseline) + "\\", ".", "/t:NaturalVoiceSAPIAdapter"], check=True)
+          finally:
+              for path, data in enhanced.items():
+                  path.write_bytes(data)
+
+      - name: Install enhanced package and capture real SAPI comparison
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path acceptance | Out-Null
+          $installer = (Resolve-Path 'stt_installer/output/STT-NaturalVoice-Setup-0.8.0.exe').Path
+          $installLog = Join-Path $PWD 'acceptance/install.log'
+          $p = Start-Process $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$installLog`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $live = 'C:\STT-NaturalVoice-VoicePack\NaturalVoiceSAPIAdapter\x64\NaturalVoiceSAPIAdapter.dll'
+          if (-not (Test-Path $live)) { throw 'Installed DLL missing' }
+          $staged = 'stt_installer/payload/NaturalVoiceSAPIAdapter/x64/NaturalVoiceSAPIAdapter.dll'
+          if ((Get-FileHash $live).Hash -ne (Get-FileHash $staged).Hash) { throw 'Installed DLL mismatch' }
+          # 对比只使用离线晓晓，避免网络语音列表影响测试。
+          $config = 'HKCU:\Software\NaturalVoiceSAPIAdapter\Enumerator'
+          Set-ItemProperty $config NoEdgeVoices 1
+          Set-ItemProperty $config NoAzureVoices 1
+          $baseline = (Resolve-Path 'baseline-out/x64/NaturalVoiceSAPIAdapter.dll').Path
+          $p = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList "/s `"$baseline`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Baseline registration failed' }
+          python tests/sapi_acceptance.py record acceptance/baseline
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline SAPI capture failed' }
+          $p = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList "/s `"$live`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Enhanced registration failed' }
+          python tests/sapi_acceptance.py record acceptance/enhanced
+          if ($LASTEXITCODE -ne 0) { throw 'Enhanced SAPI capture failed' }
+          python tests/sapi_acceptance.py compare acceptance/baseline acceptance/enhanced > acceptance/comparison.json
+          if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison.json; throw 'SAPI audio acceptance failed' }
+          Get-Content acceptance/comparison.json
+
+      - name: Upload SAPI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: STT-SAPI-acceptance
+          path: |
+            acceptance/
+            ~\AppData\Local\NaturalVoiceSAPIAdapter\log.*.txt
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: Upload Setup artifact
         uses: actions/upload-artifact@v4
