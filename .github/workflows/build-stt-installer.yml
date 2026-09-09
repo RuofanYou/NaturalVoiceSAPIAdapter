@@ -14,6 +14,7 @@ permissions:
 
 env:
   BUILD_CONFIGURATION: Release
+  PYTHONUTF8: "1"
 
 jobs:
   build:
@@ -185,6 +186,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit $LASTEXITCODE" }
           Get-ChildItem stt_installer\output | Format-Table -AutoSize
 
+      - name: Upload Setup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: STT-NaturalVoice-Setup-0.8.0
+          path: stt_installer/output/STT-NaturalVoice-Setup-0.8.0.exe
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Build original v7 engine for comparison
         shell: python
         run: |
@@ -247,10 +256,3 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      - name: Upload Setup artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: STT-NaturalVoice-Setup-0.8.0
-          path: stt_installer/output/STT-NaturalVoice-Setup-0.8.0.exe
-          retention-days: 30
-          if-no-files-found: error
