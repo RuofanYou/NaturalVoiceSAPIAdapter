@@ -255,4 +255,3 @@ jobs:
             ~\AppData\Local\NaturalVoiceSAPIAdapter\log.*.txt
           retention-days: 30
           if-no-files-found: warn
-
