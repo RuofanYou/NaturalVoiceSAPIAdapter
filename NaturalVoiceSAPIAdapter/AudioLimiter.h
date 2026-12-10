@@ -14,12 +14,31 @@ class AudioLimiter
 {
 public:
     static constexpr unsigned SampleRate = 24000;
-    static constexpr double Boost = 5.0;
-    static constexpr double CeilingDb = -1.0;
     static constexpr unsigned LookaheadMs = 5;
-    static constexpr unsigned ReleaseMs = 50;
     static constexpr std::size_t LookaheadSamples = SampleRate * LookaheadMs / 1000;
-    static inline const double Ceiling = 32767.0 * std::pow(10.0, CeilingDb / 20.0);
+
+    struct Preset
+    {
+        unsigned boost;
+        double ceilingDb;
+        unsigned releaseMs;
+    };
+
+    static constexpr Preset Presets[] = {
+        {5, -1.0, 50},
+        {10, -2.5, 25},
+        {20, -2.5, 25},
+    };
+
+    explicit AudioLimiter(unsigned boost = Presets[0].boost) noexcept
+        : m_preset(FindPreset(boost)),
+          m_ceiling(32767.0 * std::pow(10.0, m_preset.ceilingDb / 20.0)),
+          m_release(std::exp(-1.0 / (SampleRate * m_preset.releaseMs / 1000.0)))
+    {
+    }
+
+    const Preset& GetPreset() const noexcept { return m_preset; }
+    double Ceiling() const noexcept { return m_ceiling; }
 
     struct Statistics
     {
@@ -70,9 +89,9 @@ public:
             m_hasLowByte = false;
             ++m_statistics.inputSamples;
             m_statistics.inputPeak = (std::max)(m_statistics.inputPeak, std::abs(sample));
-            const double peak = std::abs(sample) * Boost;
+            const double peak = std::abs(sample) * m_preset.boost;
             m_pending[(m_head + m_size) % m_pending.size()] = {
-                static_cast<std::int16_t>(sample), peak > Ceiling ? Ceiling / peak : 1.0 };
+                static_cast<std::int16_t>(sample), peak > m_ceiling ? m_ceiling / peak : 1.0 };
             ++m_size;
             if (m_size > LookaheadSamples)
                 Emit(output);
@@ -90,6 +109,16 @@ public:
     }
 
 private:
+    static constexpr Preset FindPreset(unsigned boost) noexcept
+    {
+        for (const auto& preset : Presets)
+        {
+            if (preset.boost == boost)
+                return preset;
+        }
+        return Presets[0];
+    }
+
     struct PendingSample
     {
         std::int16_t sample = 0;
@@ -110,8 +139,8 @@ private:
         m_gain = (std::min)(target, 1.0 - (1.0 - m_gain) * m_release);
         m_statistics.minimumGain = (std::min)(m_statistics.minimumGain, m_gain);
         // 玩家音量最后执行，限制器不会把玩家主动调低的声音重新抬高。
-        const double value = m_pending[m_head].sample * Boost * m_gain * m_volume;
-        assert(std::isfinite(value) && std::abs(value) <= Ceiling + 1e-8);
+        const double value = double(m_pending[m_head].sample) * m_preset.boost * m_gain * m_volume;
+        assert(std::isfinite(value) && std::abs(value) <= m_ceiling + 1e-8);
         const auto sample = static_cast<std::int16_t>(value);
         output.push_back(sample);
         ++m_statistics.outputSamples;
@@ -127,6 +156,8 @@ private:
     bool m_hasLowByte = false;
     double m_gain = 1.0;
     double m_volume = 1.0;
-    const double m_release = std::exp(-1.0 / (SampleRate * ReleaseMs / 1000.0));
+    Preset m_preset;
+    double m_ceiling;
+    double m_release;
     Statistics m_statistics;
 };

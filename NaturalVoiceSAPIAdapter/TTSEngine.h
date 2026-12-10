@@ -11,6 +11,8 @@
 #include "Mp3Decoder.h"
 #include "AudioLimiter.h"
 
+inline constexpr wchar_t STTVoiceBoostValue[] = L"STTVoiceBoost";
+
 #include "NaturalVoiceSAPIAdapter_i.h"
 
 

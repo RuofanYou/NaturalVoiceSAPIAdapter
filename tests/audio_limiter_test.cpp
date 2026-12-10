@@ -18,9 +18,10 @@ static std::vector<std::uint8_t> Bytes(const Samples& samples)
     return bytes;
 }
 
-static Samples Render(const Samples& input, const std::vector<std::size_t>& chunks, unsigned volume = 100)
+static Samples Render(const Samples& input, const std::vector<std::size_t>& chunks,
+                      unsigned volume = 100, unsigned boost = 20)
 {
-    AudioLimiter limiter;
+    AudioLimiter limiter(boost);
     limiter.Reset(volume);
     const auto bytes = Bytes(input);
     Samples output, block;
@@ -39,7 +40,7 @@ static Samples Render(const Samples& input, const std::vector<std::size_t>& chun
     assert(limiter.Stats().inputSamples == input.size());
     assert(limiter.Stats().outputSamples == input.size());
     for (const auto sample : output)
-        assert(std::abs(int(sample)) <= AudioLimiter::Ceiling);
+        assert(std::abs(int(sample)) <= limiter.Ceiling());
     limiter.Finish(block);
     assert(block.empty());
     return output;
@@ -60,12 +61,15 @@ int main()
     for (unsigned i = 0; i < AudioLimiter::SampleRate; ++i)
     {
         const double sine = std::sin(i * 2.0 * 3.141592653589793 * 433.0 / AudioLimiter::SampleRate);
-        quiet.push_back(static_cast<std::int16_t>(sine * 1500));
+        quiet.push_back(static_cast<std::int16_t>(sine * 1000));
         loud.push_back(static_cast<std::int16_t>(sine * 32000));
     }
-    const auto quietOutput = Render(quiet, {2048});
-    const double gainDb = 20.0 * std::log10(Rms(quietOutput) / Rms(quiet));
-    assert(gainDb > 13.9 && gainDb < 14.1);
+    for (unsigned boost : {5u, 10u, 20u})
+    {
+        const auto quietOutput = Render(quiet, {2048}, 100, boost);
+        assert(std::abs(Rms(quietOutput) / Rms(quiet) - boost) < 0.01);
+    }
+    assert(Render(quiet, {2048}, 100, 99) == Render(quiet, {2048}, 100, 5));
     const auto loudOutput = Render(loud, {4096});
     assert(Rms(loudOutput) > 0);
 
@@ -100,21 +104,21 @@ int main()
     for (std::size_t i = 0; i < impulse.size(); ++i)
         assert((impulse[i] == 0) == (impulseOutput[i] == 0));
     for (std::size_t length : {0, 1, 119, 120, 121})
-        assert(Render(Samples(length, 1000), {1}) == Samples(length, 5000));
+        assert(Render(Samples(length, 1000), {1}) == Samples(length, 20000));
     assert(Render(Samples(1000, 0), {77}) == Samples(1000, 0));
 
     // 恒定低电平遇到突发峰值时，增益应提前平滑下降，随后逐渐恢复。
     Samples transient(4000, 600);
     transient[1000] = 30000;
     const auto limited = Render(transient, {16384});
-    assert(limited[879] == 3000);
+    assert(limited[879] == 12000);
     assert(limited[950] < limited[900]);
     for (std::size_t i = 881; i < 1000; ++i)
-        assert(std::abs(int(limited[i]) - limited[i - 1]) <= 26);
+        assert(std::abs(int(limited[i]) - limited[i - 1]) <= 100);
     assert(limited[1001] < limited[1100] && limited[1100] < limited[2200]);
 
     // 取消时丢弃尚未输出的尾部，再次播报不能带入上次衰减或半个采样。
-    AudioLimiter limiter;
+    AudioLimiter limiter(20);
     Samples block;
     auto bytes = Bytes(Samples(120, 32767));
     limiter.Reset(100);
@@ -126,9 +130,9 @@ int main()
     limiter.Reset(100);
     bytes = Bytes(Samples(121, 1000));
     limiter.Process(bytes.data(), bytes.size(), block);
-    assert(block == Samples(1, 5000));
+    assert(block == Samples(1, 20000));
     limiter.Finish(block);
-    assert(block == Samples(120, 5000));
+    assert(block == Samples(120, 20000));
 
     bool rejected = false;
     limiter.Reset(100);
@@ -150,7 +154,7 @@ int main()
     for (unsigned i = 0; i < 10; ++i)
         Render(loud, {2048});
     const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    std::cout << "PASS: gain_db=" << gainDb << " peak_ceiling=" << AudioLimiter::Ceiling
+    std::cout << "PASS: presets=5,10,20 peak_ceiling_20x=" << limiter.Ceiling()
               << " lookahead_samples=" << AudioLimiter::LookaheadSamples
               << " processing_ms_per_audio_second=" << milliseconds / 10.0 << '\n';
 }

@@ -189,8 +189,8 @@ jobs:
       - name: Upload Setup artifact
         uses: actions/upload-artifact@v4
         with:
-          name: STT-NaturalVoice-Setup-0.8.0
-          path: stt_installer/output/STT-NaturalVoice-Setup-0.8.0.exe
+          name: STT-NaturalVoice-Setup-0.8.1
+          path: stt_installer/output/STT-NaturalVoice-Setup-0.8.1.exe
           retention-days: 30
           if-no-files-found: error
 
@@ -203,7 +203,7 @@ jobs:
           baseline.mkdir(parents=True)
           for dll in Path("stt_installer/payload/NaturalVoiceSAPIAdapter/x64").glob("*.dll"):
               shutil.copy2(dll, baseline / dll.name)
-          files = [Path("NaturalVoiceSAPIAdapter") / name for name in ("TTSEngine.cpp", "TTSEngine.h")]
+          files = [Path("NaturalVoiceSAPIAdapter") / name for name in ("TTSEngine.cpp", "TTSEngine.h", "VoiceTokenEnumerator.cpp")]
           enhanced = {path: path.read_bytes() for path in files}
           try:
               for path in files:
@@ -220,7 +220,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path acceptance | Out-Null
-          $installer = (Resolve-Path 'stt_installer/output/STT-NaturalVoice-Setup-0.8.0.exe').Path
+          $installer = (Resolve-Path 'stt_installer/output/STT-NaturalVoice-Setup-0.8.1.exe').Path
           $installLog = Join-Path $PWD 'acceptance/install.log'
           $p = Start-Process $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$installLog`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
@@ -239,11 +239,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Baseline SAPI capture failed' }
           $p = Start-Process "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList "/s `"$live`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw 'Enhanced registration failed' }
-          python tests/sapi_acceptance.py record acceptance/enhanced
-          if ($LASTEXITCODE -ne 0) { throw 'Enhanced SAPI capture failed' }
-          python tests/sapi_acceptance.py compare acceptance/baseline acceptance/enhanced > acceptance/comparison.json
-          if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison.json; throw 'SAPI audio acceptance failed' }
-          Get-Content acceptance/comparison.json
+          foreach ($boost in 5, 10, 20) {
+            python tests/sapi_acceptance.py record "acceptance/boost-$boost" --boost $boost
+            if ($LASTEXITCODE -ne 0) { throw "SAPI capture failed for boost $boost" }
+          }
+          python tests/sapi_acceptance.py compare acceptance/baseline acceptance/boost-5 > acceptance/comparison-original-to-5.json
+          if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison-original-to-5.json; throw 'Original vs 5x acceptance failed' }
+          python tests/sapi_acceptance.py compare acceptance/boost-5 acceptance/boost-10 --minimum-gain 0 > acceptance/comparison-5-to-10.json
+          if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison-5-to-10.json; throw '5x vs 10x acceptance failed' }
+          python tests/sapi_acceptance.py compare acceptance/boost-10 acceptance/boost-20 --minimum-gain 0 > acceptance/comparison-10-to-20.json
+          if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison-10-to-20.json; throw '10x vs 20x acceptance failed' }
 
       - name: Upload SAPI acceptance evidence
         if: always()

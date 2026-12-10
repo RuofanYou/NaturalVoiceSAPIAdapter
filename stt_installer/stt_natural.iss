@@ -1,7 +1,7 @@
 ﻿; STT 自然语音 - 单文件安装器（NaturalVoiceSAPIAdapter + Microsoft Xiaoxiao 嵌入式神经语音）
 ; 编码: UTF-8 with BOM (Inno Setup 6 要求中文 .iss 必须带 BOM 或用 ANSI)
 
-#define STTVersion "0.8.0"
+#define STTVersion "0.8.1"
 #ifndef ChineseMessagesFile
   #define ChineseMessagesFile "compiler:Languages\ChineseSimplified.isl"
 #endif

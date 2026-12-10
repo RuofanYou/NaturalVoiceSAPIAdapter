@@ -125,9 +125,10 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
         std::size_t textLength = 0;
         for (auto frag = pTextFragList; frag; frag = frag->pNext)
             textLength += frag->ulTextLen;
+        const auto& preset = m_audioLimiter.GetPreset();
         LogInfo("响度增强 pid={} trace={} stage=begin text_length={} volume={} boost={} ceiling_db={} lookahead_ms={} release_ms={}",
-            GetCurrentProcessId(), m_audioTraceId, textLength, m_outputVolume, AudioLimiter::Boost,
-            AudioLimiter::CeilingDb, AudioLimiter::LookaheadMs, AudioLimiter::ReleaseMs);
+            GetCurrentProcessId(), m_audioTraceId, textLength, m_outputVolume, preset.boost,
+            preset.ceilingDb, AudioLimiter::LookaheadMs, preset.releaseMs);
 
         // 输出锁保护回调与清理；取消时保留统计、丢弃前视缓冲。
         ScopeGuard siteDeleter([this, &audioOutcome]()
@@ -301,6 +302,10 @@ void CTTSEngine::InitVoice()
     HRESULT hr = m_cpToken->OpenKey(L"NaturalVoiceConfig", &pConfigKey); // this key must exist
     if (FAILED(hr))
         throw std::system_error(hr, sapi_category(), "Subkey 'NaturalVoiceConfig' is missing");
+
+    DWORD boost;
+    if (SUCCEEDED(pConfigKey->GetDWORD(STTVoiceBoostValue, &boost)))
+        m_audioLimiter = AudioLimiter(boost);
 
     DWORD dwErrorMode;
     hr = pConfigKey->GetDWORD(L"ErrorMode", &dwErrorMode);

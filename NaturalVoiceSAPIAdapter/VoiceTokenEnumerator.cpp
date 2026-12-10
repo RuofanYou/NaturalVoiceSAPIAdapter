@@ -345,7 +345,8 @@ static std::wstring GetVoiceAge(const std::string& shortName)
 static std::shared_ptr<DataKeyData> MakeLocalVoiceToken(
     const VoiceInfo& voiceInfo,
     ErrorMode errorMode = ErrorMode::ProbeForError,
-    const std::wstring& namePrefix = {}
+    const std::wstring& namePrefix = {},
+    unsigned boost = AudioLimiter::Presets[0].boost
 )
 {
     std::wstring localeName = UTF8ToWString(voiceInfo.Locale);
@@ -392,6 +393,14 @@ static std::shared_ptr<DataKeyData> MakeLocalVoiceToken(
         shortFriendlyName = it->second.shortName;
     }
 
+    const std::wstring boostText = std::to_wstring(boost);
+    // 保留原 5 倍语音的 token ID，让新增档位各自拥有独立 ID。
+    if (boost != AudioLimiter::Presets[0].boost)
+        name += L"-STTBoost" + boostText;
+    const std::wstring label = L"（" + boostText + L"倍增益）";
+    friendlyName.insert(shortFriendlyName.size(), label);
+    shortFriendlyName += label;
+
     return std::shared_ptr<DataKeyData>(new DataKeyData {
         .path = name,
         .values = {
@@ -416,7 +425,8 @@ static std::shared_ptr<DataKeyData> MakeLocalVoiceToken(
                 .values = {
                     { L"ErrorMode", std::to_wstring(static_cast<UINT>(errorMode)) },
                     { L"Path", std::move(path) },
-                    { L"Key", MS_TTS_KEY }
+                    { L"Key", MS_TTS_KEY },
+                    { STTVoiceBoostValue, boostText }
                 }
             } }
         }
@@ -568,9 +578,16 @@ void CVoiceTokenEnumerator::EnumLocalVoicesInFolder(TokenMap& tokens, LPCWSTR ba
         {
             for (auto& info : result->Voices)
             {
-                auto token = MakeLocalVoiceToken(*info, errorMode, prefix);
-                if (token)
-                    tokens.try_emplace(info->Name, std::move(token));
+                for (const auto& preset : AudioLimiter::Presets)
+                {
+                    auto token = MakeLocalVoiceToken(*info, errorMode, prefix, preset.boost);
+                    if (token)
+                    {
+                        const bool isDefault = preset.boost == AudioLimiter::Presets[0].boost;
+                        const auto orderKey = isDefault ? info->Name : info->Name + std::to_string(preset.boost);
+                        tokens.try_emplace(orderKey, std::move(token));
+                    }
+                }
             }
         }
         else
@@ -741,7 +758,7 @@ static std::set<LANGID> GetUserPreferredLanguageIDs(bool includeFallbacks)
 {
     std::set<LANGID> langids;
     ULONG numLangs = 0, cchBuffer = 0;
-    
+
     static const auto pfnGetUserPreferredUILanguages
         = reinterpret_cast<decltype(GetUserPreferredUILanguages)*>
         (GetProcAddress(GetModuleHandleW(L"kernel32"), "GetUserPreferredUILanguages"));
