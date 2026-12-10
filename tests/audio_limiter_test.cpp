@@ -32,7 +32,7 @@ static Samples Render(const Samples& input, const std::vector<std::size_t>& chun
         limiter.Process(bytes.data() + offset, count, block);
         output.insert(output.end(), block.begin(), block.end());
         offset += count;
-        assert(limiter.PendingSamples() <= AudioLimiter::LookaheadSamples);
+        assert(limiter.PendingSamples() <= limiter.DelaySamples());
     }
     limiter.Finish(block);
     output.insert(output.end(), block.begin(), block.end());
@@ -112,27 +112,39 @@ int main()
     transient[1000] = 30000;
     const auto limited = Render(transient, {16384});
     assert(limited[879] == 12000);
-    assert(limited[950] < limited[900]);
-    for (std::size_t i = 881; i < 1000; ++i)
-        assert(std::abs(int(limited[i]) - limited[i - 1]) <= 100);
+    assert(limited[990] < limited[950] && limited[950] < limited[900]);
+    for (std::size_t i = 900; i < 1000; ++i)
+        assert(std::abs(int(limited[i]) - limited[i - 1]) <= 180);
     assert(limited[1001] < limited[1100] && limited[1100] < limited[2200]);
 
-    // 取消时丢弃尚未输出的尾部，再次播报不能带入上次衰减或半个采样。
     AudioLimiter limiter(20);
     Samples block;
-    auto bytes = Bytes(Samples(120, 32767));
+    // 两个原采样均低于上限，但采样之间的重建波形仍需要衰减。
+    Samples intersample(256, 0);
+    intersample[100] = intersample[101] = 1400;
+    const auto intersampleBytes = Bytes(intersample);
+    limiter.Reset(100);
+    limiter.Process(intersampleBytes.data(), intersampleBytes.size(), block);
+    limiter.Finish(block);
+    assert(limiter.Stats().minimumGain == 1.0);
+    assert(limiter.Stats().minimumOutputGain < 0.9);
+    assert(limiter.Stats().outputSamples == intersample.size());
+
+    // 取消时丢弃尚未输出的尾部，再次播报不能带入上次衰减或半个采样。
+    const auto delay = limiter.DelaySamples();
+    auto bytes = Bytes(Samples(delay, 32767));
     limiter.Reset(100);
     limiter.Process(bytes.data(), bytes.size(), block);
-    assert(block.empty() && limiter.PendingSamples() == 120);
+    assert(block.empty() && limiter.PendingSamples() == delay);
     limiter.Discard();
     limiter.Finish(block);
     assert(block.empty());
     limiter.Reset(100);
-    bytes = Bytes(Samples(121, 1000));
+    bytes = Bytes(Samples(delay + 1, 1000));
     limiter.Process(bytes.data(), bytes.size(), block);
     assert(block == Samples(1, 20000));
     limiter.Finish(block);
-    assert(block == Samples(120, 20000));
+    assert(block == Samples(delay, 20000));
 
     bool rejected = false;
     limiter.Reset(100);
@@ -155,6 +167,6 @@ int main()
         Render(loud, {2048});
     const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::cout << "PASS: presets=5,10,20 peak_ceiling_20x=" << limiter.Ceiling()
-              << " lookahead_samples=" << AudioLimiter::LookaheadSamples
+              << " lookahead_samples_20x=" << limiter.DelaySamples()
               << " processing_ms_per_audio_second=" << milliseconds / 10.0 << '\n';
 }

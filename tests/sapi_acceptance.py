@@ -114,7 +114,7 @@ def compare(baseline, enhanced, minimum_gain):
     failures = []
     rows = []
     total_before = total_after = frames_before = frames_after = 0
-    ceiling_db = -2.5 if after.get("boost") in (10, 20) else -1.0
+    ceiling_db = -0.9 if after.get("boost") in (10, 20) else -1.0
     ceiling = 32767 * 10 ** (ceiling_db / 20)
     for i, text in enumerate(CORPUS):
         levels = []

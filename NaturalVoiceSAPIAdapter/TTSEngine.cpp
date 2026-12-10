@@ -126,9 +126,10 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
         for (auto frag = pTextFragList; frag; frag = frag->pNext)
             textLength += frag->ulTextLen;
         const auto& preset = m_audioLimiter.GetPreset();
-        LogInfo("响度增强 pid={} trace={} stage=begin text_length={} volume={} boost={} ceiling_db={} lookahead_ms={} release_ms={}",
+        LogInfo("响度增强 pid={} trace={} stage=begin text_length={} volume={} boost={} sample_ceiling_db={} output_ceiling_db={} attack_ms={} lookahead_samples={} release_ms={} true_peak_guard={}",
             GetCurrentProcessId(), m_audioTraceId, textLength, m_outputVolume, preset.boost,
-            preset.ceilingDb, AudioLimiter::LookaheadMs, preset.releaseMs);
+            preset.ceilingDb, preset.protectTruePeak ? AudioLimiter::TruePeakCeilingDb : preset.ceilingDb,
+            preset.attackMs, m_audioLimiter.DelaySamples(), preset.releaseMs, preset.protectTruePeak);
 
         // 输出锁保护回调与清理；取消时保留统计、丢弃前视缓冲。
         ScopeGuard siteDeleter([this, &audioOutcome]()
@@ -136,10 +137,11 @@ STDMETHODIMP CTTSEngine::Speak(DWORD /*dwSpeakFlags*/,
                 std::lock_guard lock(m_outputSiteMutex);
                 m_pOutputSite = nullptr;
                 const auto& stats = m_audioLimiter.Stats();
-                LogInfo("响度增强 pid={} trace={} stage=end result={} hr={} input_samples={} output_samples={} written_samples={} input_peak={} output_peak={} max_reduction_db={} discarded_samples={}",
+                LogInfo("响度增强 pid={} trace={} stage=end result={} hr={} input_samples={} output_samples={} written_samples={} input_peak={} output_peak={} max_reduction_db={} true_peak_reduction_db={} discarded_samples={}",
                     GetCurrentProcessId(), m_audioTraceId, audioOutcome, m_audioWriteResult.load(),
                     stats.inputSamples, stats.outputSamples, m_audioWrittenSamples, stats.inputPeak, stats.outputPeak,
-                    -20.0 * std::log10(stats.minimumGain), m_audioLimiter.PendingSamples());
+                    -20.0 * std::log10(stats.minimumGain), -20.0 * std::log10(stats.minimumOutputGain),
+                    m_audioLimiter.PendingSamples());
                 m_audioLimiter.Discard();
                 m_audioOutput.clear();
             });

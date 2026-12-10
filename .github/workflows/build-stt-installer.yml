@@ -249,6 +249,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison-5-to-10.json; throw '5x vs 10x acceptance failed' }
           python tests/sapi_acceptance.py compare acceptance/boost-10 acceptance/boost-20 --minimum-gain 0 > acceptance/comparison-10-to-20.json
           if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison-10-to-20.json; throw '10x vs 20x acceptance failed' }
+          python tests/sapi_acceptance.py compare acceptance/boost-5 acceptance/boost-20 --minimum-gain 2.5 > acceptance/comparison-5-to-20.json
+          if ($LASTEXITCODE -ne 0) { Get-Content acceptance/comparison-5-to-20.json; throw '5x vs 20x loudness difference too small' }
 
       - name: Upload SAPI acceptance evidence
         if: always()
